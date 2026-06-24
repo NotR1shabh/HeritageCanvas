@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Action & Adventure Game</title>
+<style>
+  body {
+    margin: 0;
+    overflow: hidden;
+    background-color: #222;
+    color: #fff;
+    font-family: sans-serif;
+  }
+  canvas {
+    display: block;
+    margin: 0 auto;
+    background-color: #3e4e3e;
+  }
+  #ui {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .bar-container {
+    width: 250px;
+    height: 20px;
+    background: #333;
+    border: 2px solid #000;
+    margin-bottom: 10px;
+    position: relative;
+  }
+  #health-bar {
+    width: 100%;
+    height: 100%;
+    background: #d32f2f;
+    transition: width 0.1s linear;
+  }
+  #stamina-bar {
+    width: 100%;
+    height: 100%;
+    background: #388e3c;
+    transition: width 0.1s linear;
+  }
+  #controls {
+    position: absolute;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.6);
+    padding: 15px;
+    border-radius: 8px;
+    pointer-events: none;
+    text-align: center;
+    z-index: 10;
+  }
+  #game-over {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: rgba(0,0,0,0.8);
+    padding: 40px;
+    border-radius: 10px;
+    text-align: center;
+    display: none;
+    z-index: 20;
+  }
+  #game-over h1 { color: #d32f2f; margin-top: 0; }
+  #restart-btn {
+    padding: 10px 20px;
+    background: #4CAF50;
+    border: none;
+    color: white;
+    font-size: 16px;
+    cursor: pointer;
+    border-radius: 5px;
+    pointer-events: auto;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div style="font-weight: bold; margin-bottom: 3px; text-shadow: 1px 1px 2px #000;">Health</div>
+  <div class="bar-container"><div id="health-bar"></div></div>
+  <div style="font-weight: bold; margin-bottom: 3px; text-shadow: 1px 1px 2px #000;">Stamina</div>
+  <div class="bar-container"><div id="stamina-bar"></div></div>
+</div>
+
+<div id="controls">
+  <strong>WASD</strong>: Move | <strong>Mouse Move</strong>: Aim | <strong>Left Click</strong>: Attack | <strong>Space</strong>: Dodge | <strong>Shift</strong>: Block
+</div>
+
+<div id="game-over">
+  <h1>GAME OVER</h1>
+  <button id="restart-btn" onclick="restartGame()">Restart</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+window.addEventListener('resize', () => {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+});
+
+const keys = {};
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+let mouse = { x: canvas.width / 2, y: canvas.height / 2, clicked: false, down: false };
+window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+window.addEventListener('mousedown', e => { if(e.button === 0) { mouse.clicked = true; mouse.down = true; } });
+window.addEventListener('mouseup', e => { if(e.button === 0) mouse.down = false; });
+
+const WORLD_SIZE = 4000;
+
+class Player {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.radius = 20;
+        this.speed = 4.5;
+        this.maxHealth = 100;
+        this.health = 100;
+        this.maxStamina = 100;
+        this.stamina = 100;
+        this.state = 'IDLE'; // IDLE, RUNNING, ATTACKING, DODGING, BLOCKING
+        this.angle = 0;
+
+        this.attackTimer = 0;
+        this.dodgeTimer = 0;
+        this.dodgeDuration = 12; // frames
+        this.dodgeSpeed = 15;
+        this.dodgeAngle = 0;
+
+        this.invulnerable = 0;
+    }
+
+    update() {
+        if (this.health <= 0) return;
+
+        if (this.invulnerable > 0) this.invulnerable--;
+
+        // Stamina regen
+        if (this.state !== 'DODGING' && this.state !== 'ATTACKING' && this.state !== 'BLOCKING') {
+            this.stamina = Math.min(this.maxStamina, this.stamina + 0.3);
+        }
+
+        // Camera calculations to get world mouse coords
+        let camX = this.x - canvas.width / 2;
+        let camY = this.y - canvas.height / 2;
+        camX = Math.max(0, Math.min(WORLD_SIZE - canvas.width, camX));
+        camY = Math.max(0, Math.min(WORLD_SIZE - canvas.height, camY));
+
+        const worldMouseX = mouse.x + camX;
+        const worldMouseY = mouse.y + camY;
+
+        if (this.state !== 'DODGING') {
+            this.angle = Math.atan2(worldMouseY - this.y, worldMouseX - this.x);
+        }
+
+        if (this.state === 'DODGING') {
+            this.x += Math.cos(this.dodgeAngle) * this.dodgeSpeed;
+            this.y += Math.sin(this.dodgeAngle) * this.dodgeSpeed;
+            this.dodgeTimer--;
+            if (this.dodgeTimer <= 0) {
+                this.state = 'IDLE';
+                this.speed = 4.5;
+            }
+        } else if (this.state === 'ATTACKING') {
+            this.attackTimer--;
+            if (this.attackTimer <= 0) this.state = 'IDLE';
+        } else {
+            // Block
+            if (keys['ShiftLeft'] || keys['ShiftRight']) {
+                if (this.stamina > 0) {
+                    this.state = 'BLOCKING';
+                } else {
+                    this.state = 'IDLE';
+                }
+            } else {
+                this.state = 'IDLE';
+            }
+
+            // Move
+            if (this.state !== 'BLOCKING') {
+                let vx = 0;
+                let vy = 0;
+                if (keys['KeyW']) vy -= 1;
+                if (keys['KeyS']) vy += 1;
+                if (keys['KeyA']) vx -= 1;
+                if (keys['KeyD']) vx += 1;
+
+                if (vx !== 0 || vy !== 0) {
+                    const len = Math.hypot(vx, vy);
+                    vx = (vx / len) * this.speed;
+                    vy = (vy / len) * this.speed;
+                    this.x += vx;
+                    this.y += vy;
+                    this.state = 'RUNNING';
+
+                    // Dodge logic
+                    if (keys['Space'] && this.stamina >= 25) {
+                        this.state = 'DODGING';
+                        this.stamina -= 25;
+                        this.dodgeTimer = this.dodgeDuration;
+                        this.dodgeAngle = Math.atan2(vy, vx);
+                        this.invulnerable = this.dodgeDuration;
+                    }
+                }
+            } else {
+                // Blocking consumes stamina slowly
+                this.stamina -= 0.2;
+                if (this.stamina < 0) this.stamina = 0;
+            }
+
+            // Attack logic
+            if (mouse.clicked && this.stamina >= 20 && this.state !== 'BLOCKING') {
+                this.state = 'ATTACKING';
+                this.stamina -= 20;
+                this.attackTimer = 15; // attack duration
+
+                // Deal damage to enemies
+                const attackRange = 60;
+                const attackArc = Math.PI * 0.6; // 108 degrees
+
+                enemies.forEach(enemy => {
+                    if (enemy.health <= 0) return;
+                    const edx = enemy.x - this.x;
+                    const edy = enemy.y - this.y;
+                    const dist = Math.hypot(edx, edy);
+                    if (dist < attackRange + enemy.radius) {
+                        const eAngle = Math.atan2(edy, edx);
+                        let angleDiff = eAngle - this.angle;
+                        // normalize angleDiff
+                        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+                        if (Math.abs(angleDiff) < attackArc / 2) {
+                            enemy.health -= 35;
+                            enemy.stunTimer = 10;
+                            // Knockback
+                            enemy.x += Math.cos(eAngle) * 25;
+                            enemy.y += Math.sin(eAngle) * 25;
+                        }
+                    }
+                });
+            }
+        }
+
+        // Boundaries
+        this.x = Math.max(this.radius, Math.min(WORLD_SIZE - this.radius, this.x));
+        this.y = Math.max(this.radius, Math.min(WORLD_SIZE - this.radius, this.y));
+
+        mouse.clicked = false;
+
+        document.getElementById('health-bar').style.width = Math.max(0, (this.health / this.maxHealth * 100)) + '%';
+        document.getElementById('stamina-bar').style.width = Math.max(0, (this.stamina / this.maxStamina * 100)) + '%';
+    }
+
+    draw(ctx) {
+        if (this.health <= 0) return;
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle);
+
+        // Invulnerability flicker
+        if (this.invulnerable > 0 && Math.floor(Date.now() / 50) % 2 === 0) {
+            ctx.globalAlpha = 0.5;
+        }
+
+        // Draw body
+        ctx.fillStyle = '#4CAF50';
+        if (this.state === 'DODGING') ctx.fillStyle = '#A5D6A7';
+        if (this.state === 'BLOCKING') ctx.fillStyle = '#2E7D32';
+        ctx.beginPath();
+        ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Direction indicator / nose
+        ctx.fillStyle = '#388E3C';
+        ctx.beginPath();
+        ctx.arc(this.radius - 5, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Draw weapon/hands
+        ctx.fillStyle = '#fff';
+        if (this.state === 'ATTACKING') {
+            // Weapon slash
+            ctx.beginPath();
+            ctx.arc(0, 0, this.radius + 35, -Math.PI/3, Math.PI/3);
+            ctx.lineWidth = 6;
+            ctx.strokeStyle = '#fff';
+            ctx.stroke();
+
+            // Sword blade
+            ctx.beginPath();
+            ctx.moveTo(this.radius, 10);
+            ctx.lineTo(this.radius + 40, 0);
+            ctx.lineTo(this.radius, -10);
+            ctx.fill();
+        } else if (this.state === 'BLOCKING') {
+            // Shield
+            ctx.beginPath();
+            ctx.arc(0, 0, this.radius + 8, -Math.PI/2.5, Math.PI/2.5);
+            ctx.lineWidth = 8;
+            ctx.strokeStyle = '#9E9E9E';
+            ctx.stroke();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#616161';
+            ctx.stroke();
+        } else {
+            // Idle hands
+            ctx.beginPath();
+            ctx.arc(this.radius - 2, 12, 6, 0, Math.PI*2);
+            ctx.arc(this.radius - 2, -12, 6, 0, Math.PI*2);
+            ctx.fill();
+        }
+
+        ctx.restore();
+    }
+}
+
+class Enemy {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.radius = 18;
+        this.speed = 2.5 + Math.random() * 1.5;
+        this.maxHealth = 60;
+        this.health = 60;
+        this.attackTimer = 0;
+        this.state = 'CHASING'; // CHASING, WANDERING, ATTACKING, STUNNED
+        this.stunTimer = 0;
+        this.wanderAngle = Math.random() * Math.PI * 2;
+    }
+
+    update(player) {
+        if (this.health <= 0) return;
+
+        if (this.stunTimer > 0) {
+            this.stunTimer--;
+            return;
+        }
+
+        const dx = player.x - this.x;
+        const dy = player.y - this.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (this.state === 'CHASING') {
+            if (dist < this.radius + player.radius + 15) {
+                this.state = 'ATTACKING';
+                this.attackTimer = 25; // wind up
+            } else if (dist < 900) { // aggro range
+                this.x += (dx / dist) * this.speed;
+                this.y += (dy / dist) * this.speed;
+            } else {
+                this.state = 'WANDERING';
+            }
+        } else if (this.state === 'WANDERING') {
+            if (dist < 800) {
+                this.state = 'CHASING';
+            } else {
+                if (Math.random() < 0.02) this.wanderAngle += (Math.random() - 0.5) * Math.PI;
+                this.x += Math.cos(this.wanderAngle) * (this.speed * 0.5);
+                this.y += Math.sin(this.wanderAngle) * (this.speed * 0.5);
+            }
+        } else if (this.state === 'ATTACKING') {
+            this.attackTimer--;
+            if (this.attackTimer <= 0) {
+                if (dist < this.radius + player.radius + 30) {
+                    if (player.state === 'BLOCKING') {
+                        // Check if blocking from correct direction
+                        const pAngleToEnemy = Math.atan2(this.y - player.y, this.x - player.x);
+                        let angleDiff = pAngleToEnemy - player.angle;
+                        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+                        if (Math.abs(angleDiff) < Math.PI / 2) {
+                            // Blocked!
+                            player.stamina -= 25;
+                            if (player.stamina < 0) {
+                                player.health += player.stamina; // overflow damage
+                                player.stamina = 0;
+                            }
+                            this.stunTimer = 30; // recoil
+                            this.x -= (dx / dist) * 15;
+                            this.y -= (dy / dist) * 15;
+                        } else {
+                            // Blocked wrong direction
+                            if (player.invulnerable <= 0) player.health -= 20;
+                        }
+                    } else if (player.invulnerable <= 0) {
+                        player.health -= 20;
+                    }
+                }
+                if (this.stunTimer <= 0) {
+                    this.state = 'CHASING';
+                    this.stunTimer = 20; // attack cooldown
+                } else {
+                    this.state = 'CHASING'; // transition out of attack
+                }
+            }
+        }
+
+        // Avoid other enemies
+        enemies.forEach(other => {
+            if (other === this || other.health <= 0) return;
+            const odx = this.x - other.x;
+            const ody = this.y - other.y;
+            const odist = Math.hypot(odx, ody);
+            if (odist < this.radius + other.radius) {
+                const overlap = (this.radius + other.radius) - odist;
+                this.x += (odx / odist) * overlap * 0.5;
+                this.y += (ody / odist) * overlap * 0.5;
+            }
+        });
+
+        this.x = Math.max(this.radius, Math.min(WORLD_SIZE - this.radius, this.x));
+        this.y = Math.max(this.radius, Math.min(WORLD_SIZE - this.radius, this.y));
+    }
+
+    draw(ctx) {
+        if (this.health <= 0) return;
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        const angle = Math.atan2(player.y - this.y, player.x - this.x);
+        ctx.rotate(angle);
+
+        ctx.fillStyle = '#D32F2F';
+        if (this.stunTimer > 0 && this.state !== 'ATTACKING') ctx.fillStyle = '#FFB300';
+        ctx.beginPath();
+        ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Eyes
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(this.radius - 5, -6, 3, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(this.radius - 5, 6, 3, 0, Math.PI*2); ctx.fill();
+
+        if (this.state === 'ATTACKING') {
+            ctx.fillStyle = '#fff';
+            // windup indicator
+            ctx.beginPath();
+            ctx.arc(this.radius, 0, 10 * (1 - this.attackTimer/25), 0, Math.PI*2);
+            ctx.fill();
+            ctx.strokeStyle = '#FFF';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+
+        ctx.restore();
+
+        // health bar
+        if (this.health < this.maxHealth) {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(this.x - 15, this.y - 28, 30, 5);
+            ctx.fillStyle = '#D32F2F';
+            ctx.fillRect(this.x - 15, this.y - 28, 30 * (this.health / this.maxHealth), 5);
+        }
+    }
+}
+
+class Obstacle {
+    constructor(x, y, w, h) {
+        this.x = x;
+        this.y = y;
+        this.w = w;
+        this.h = h;
+        // Tree or Rock visual variation
+        this.type = Math.random() > 0.5 ? 'tree' : 'rock';
+    }
+    draw(ctx) {
+        ctx.save();
+        ctx.translate(this.x + this.w/2, this.y + this.h/2);
+
+        if (this.type === 'tree') {
+            // Shadow
+            ctx.fillStyle = 'rgba(0,0,0,0.3)';
+            ctx.beginPath(); ctx.ellipse(0, this.h/2 - 10, this.w/2, this.w/4, 0, 0, Math.PI*2); ctx.fill();
+
+            // Trunk
+            ctx.fillStyle = '#5D4037';
+            ctx.fillRect(-this.w*0.1, -this.h*0.3, this.w*0.2, this.h*0.7);
+
+            // Leaves
+            ctx.fillStyle = '#2E7D32';
+            ctx.beginPath(); ctx.arc(0, -this.h*0.1, this.w*0.6, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#388E3C';
+            ctx.beginPath(); ctx.arc(-this.w*0.1, -this.h*0.2, this.w*0.4, 0, Math.PI*2); ctx.fill();
+        } else {
+            // Rock
+            ctx.fillStyle = 'rgba(0,0,0,0.3)';
+            ctx.beginPath(); ctx.ellipse(0, this.h/2 - 5, this.w/2, this.h/4, 0, 0, Math.PI*2); ctx.fill();
+
+            ctx.fillStyle = '#757575';
+            ctx.beginPath();
+            ctx.moveTo(-this.w/2, this.h/2);
+            ctx.lineTo(-this.w*0.3, -this.h/2);
+            ctx.lineTo(this.w*0.2, -this.h*0.4);
+            ctx.lineTo(this.w/2, this.h/2);
+            ctx.fill();
+
+            ctx.fillStyle = '#9E9E9E';
+            ctx.beginPath();
+            ctx.moveTo(-this.w*0.4, this.h*0.4);
+            ctx.lineTo(-this.w*0.2, -this.h*0.3);
+            ctx.lineTo(this.w*0.1, -this.h*0.2);
+            ctx.lineTo(this.w*0.4, this.h*0.4);
+            ctx.fill();
+        }
+        ctx.restore();
+
+        // Debug hitbox
+        // ctx.strokeStyle = 'red';
+        // ctx.strokeRect(this.x, this.y, this.w, this.h);
+    }
+}
+
+let player = new Player(WORLD_SIZE / 2, WORLD_SIZE / 2);
+let enemies = [];
+let obstacles = [];
+
+function init() {
+    enemies = [];
+    obstacles = [];
+    player = new Player(WORLD_SIZE / 2, WORLD_SIZE / 2);
+
+    // Spawn enemies
+    for (let i = 0; i < 80; i++) {
+        let ex, ey;
+        do {
+            ex = Math.random() * WORLD_SIZE;
+            ey = Math.random() * WORLD_SIZE;
+        } while (Math.hypot(ex - player.x, ey - player.y) < 500); // keep away from spawn
+        enemies.push(new Enemy(ex, ey));
+    }
+
+    // Spawn obstacles
+    for (let i = 0; i < 150; i++) {
+        let ox = Math.random() * (WORLD_SIZE - 100);
+        let oy = Math.random() * (WORLD_SIZE - 100);
+        let s = 40 + Math.random()*80;
+
+        // ensure not on player
+        if (Math.hypot((ox+s/2) - player.x, (oy+s/2) - player.y) > 200) {
+            obstacles.push(new Obstacle(ox, oy, s, s));
+        }
+    }
+    document.getElementById('game-over').style.display = 'none';
+}
+
+function restartGame() {
+    init();
+}
+
+init();
+
+let lastTime = performance.now();
+function loop(time) {
+    const deltaTime = time - lastTime;
+    lastTime = time;
+
+    if (player.health > 0) {
+        // Update
+        player.update();
+        enemies.forEach(e => e.update(player));
+
+        // Collision Player-Obstacle
+        obstacles.forEach(o => {
+            const closestX = Math.max(o.x, Math.min(player.x, o.x + o.w));
+            const closestY = Math.max(o.y, Math.min(player.y, o.y + o.h));
+            const dx = player.x - closestX;
+            const dy = player.y - closestY;
+            if ((dx*dx + dy*dy) < (player.radius*player.radius)) {
+                const dist = Math.hypot(dx, dy);
+                if (dist > 0) {
+                    const overlap = player.radius - dist;
+                    player.x += (dx/dist) * overlap;
+                    player.y += (dy/dist) * overlap;
+                } else {
+                    player.y -= player.radius;
+                }
+            }
+        });
+
+        // Collision Enemy-Obstacle
+        enemies.forEach(e => {
+            obstacles.forEach(o => {
+                const closestX = Math.max(o.x, Math.min(e.x, o.x + o.w));
+                const closestY = Math.max(o.y, Math.min(e.y, o.y + o.h));
+                const dx = e.x - closestX;
+                const dy = e.y - closestY;
+                if ((dx*dx + dy*dy) < (e.radius*e.radius)) {
+                    const dist = Math.hypot(dx, dy);
+                    if (dist > 0) {
+                        const overlap = e.radius - dist;
+                        e.x += (dx/dist) * overlap;
+                        e.y += (dy/dist) * overlap;
+                    }
+                }
+            });
+        });
+
+        if (player.health <= 0) {
+            document.getElementById('game-over').style.display = 'block';
+        }
+    }
+
+    // Draw
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    // Camera follow player
+    let camX = player.x - canvas.width / 2;
+    let camY = player.y - canvas.height / 2;
+    camX = Math.max(0, Math.min(WORLD_SIZE - canvas.width, camX));
+    camY = Math.max(0, Math.min(WORLD_SIZE - canvas.height, camY));
+
+    ctx.translate(-camX, -camY);
+
+    // Draw grid/ground
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+    ctx.lineWidth = 2;
+    for(let i=0; i<=WORLD_SIZE; i+=200) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, WORLD_SIZE); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(WORLD_SIZE, i); ctx.stroke();
+    }
+    // Draw world border
+    ctx.strokeStyle = '#1B5E20';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(0, 0, WORLD_SIZE, WORLD_SIZE);
+
+    // Draw order: Sort by Y so things in front obscure things behind
+    const renderables = [...obstacles, ...enemies.filter(e => e.health > 0)];
+    if (player.health > 0) renderables.push(player);
+
+    // Very simple y-sort. Since objects anchor at middle/top, sorting by center Y works okay
+    renderables.sort((a, b) => {
+        let ay = a.h ? a.y + a.h/2 : a.y;
+        let by = b.h ? b.y + b.h/2 : b.y;
+        return ay - by;
+    });
+
+    renderables.forEach(r => r.draw(ctx));
+
+    ctx.restore();
+
+    requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
